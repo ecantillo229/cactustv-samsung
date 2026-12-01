@@ -8,7 +8,7 @@
   /* ============================ CONFIGURACIÓN ============================ */
   var CONFIG = {
     server: 'http://10.0.2.5:25461', // servidor "Local": solo aparece en el inicio de sesión si responde
-    version: '2.1',
+    version: '2.1.2',
     // Archivo con la última versión publicada (ver README → "Publicar una actualización").
     updateUrl: 'https://github.com/ecantillo229/cactustv/releases/latest/download/version.json',
     // Anuncios: imágenes de la carpeta "anuncios" del repositorio cactustv (lista generada por GitHub)
@@ -57,7 +57,9 @@
   function qsa(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
-  function clock() { var d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  // Reloj de 12 horas (2.1.2): «10:23 p. m.»
+  function clockParts(d) { d = d || new Date(); var h = d.getHours() % 12 || 12; return { hm: h + ':' + pad(d.getMinutes()), ap: d.getHours() < 12 ? 'a.\u00a0m.' : 'p.\u00a0m.' }; }
+  function clock() { var c = clockParts(); return c.hm + ' ' + c.ap; }
   function fmtTime(s) {
     if (!isFinite(s) || s < 0) return '0:00';
     s = Math.floor(s);
@@ -210,13 +212,31 @@
   /* ---- Tema: con Local la app se ve como CactusNet TV (manual de CactusNet); con Xtream y M3U, como Cactus ----
      El tema se pone con la clase html.theme-cn (css/cn.css) y los elementos .cn-only / .cac-only del HTML.
      Samsung Orsay y la versión privada pueden forzarlo con window.CACTUS_FORCE_CN. */
+  // Aviso de facturación (solo clientes CactusNet, modo Local): el 27 se genera la factura,
+  // el 3 es el último día de pago y el 6 es el día de corte.
+  var MES3 = ['ene.', 'feb.', 'mar.', 'abr.', 'may.', 'jun.', 'jul.', 'ago.', 'sep.', 'oct.', 'nov.', 'dic.'];
+  function paintBill(d) {
+    d = d || new Date();
+    var day = d.getDate(), t = '', sub = '';
+    var mNext = MES3[(d.getMonth() + 1) % 12], mNow = MES3[d.getMonth()];
+    if (day === 27) { t = 'Hoy se genera tu factura'; sub = 'Pago hasta el 3 de ' + mNext + ' · Corte el 6 de ' + mNext; }
+    else if (day === 3) { t = 'Hoy es el último día de pago'; sub = 'Corte el 6 de ' + mNow; }
+    else if (day === 6) { t = 'Hoy es el día de corte'; sub = 'Si no has pagado, paga hoy · 317 611 9013'; }
+    var on = !!(TH.cn && t);
+    ['bill', 'mbill'].forEach(function (id) {
+      var el = $(id); if (!el) return;
+      el.innerHTML = on ? '<b>' + t + '</b><span>' + sub + '</span>' : '';
+      el.style.display = on ? '' : 'none';
+    });
+  }
+
   var TH = { cn: null };
   function setTheme(cn) {
     cn = !!cn || !!window.CACTUS_FORCE_CN;
     if (TH.cn === cn) return;
     // 2.1: la app se llama CactusNet y siempre usa los colores de CactusNet (html.theme-cn).
     // html.is-local = en la red de CactusNet (opción Local): logo de CactusNet TV, teléfonos, anuncios.
-    TH.cn = cn; htmlCls('theme-cn', true); htmlCls('is-local', cn);
+    TH.cn = cn; htmlCls('theme-cn', true); htmlCls('is-local', cn); paintBill();
     document.title = cn ? 'CactusNet TV' : 'CactusNet';
   }
   function supportMsg() { return TH.cn ? CONFIG.supportCn : CONFIG.support; }
@@ -1598,7 +1618,7 @@
     // cambio de canal: el reloj del primer anuncio empieza de nuevo
     if (String(P.item.id) !== ADS.chanId) { ADS.chanId = String(P.item.id); ADS.chanAt = Date.now(); }
     P.retries = 0; P.stallRetries = 0; P.stall = 0; P.lastT = -1; P.okSecs = 0;
-    P.npaused = false;
+    P.npaused = false; P.seekOnStart = 0;
     if (P.item.type === 'live' && S.lastKey) store.set(S.lastKey, { cat: P.catId, item: P.item });
     P.plan = buildPlan(S.src.url(P.item));
     P.step = 0; P.trail = []; P.engineInfo = '';
@@ -1675,6 +1695,7 @@
   window.__cactusNative = function (ev, n) {
     if (!P.active || P.engine !== 'android') return;
     if (ev === 'playing') {
+      if (P.seekOnStart) { var sk = P.seekOnStart; P.seekOnStart = 0; vSeekTo(sk); }
       P.started = true; clearTimeout(P.dog); P.buffering = false; clearTimeout(P.bufT);
       showEngine();
       spinner(false); $('playerMsg').textContent = '';
@@ -2329,19 +2350,33 @@
   // Ganchos llamados por la app nativa de Android
   window.__cactusKey = function (k) { handleKey(k, { preventDefault: function () {} }); };
   window.__cactusToast = function (t) { toast(t); };
+  // La app dejó de estar al frente (2.1.2): se detiene el canal y al volver se reabre.
+  // Antes solo se pausaba y, si se volvía rápido (sin que Android llamara onStop), el canal
+  // quedaba en pausa sin imagen: la interfaz encima de una pantalla oscura (Android TV).
+  function leavePlayer() {
+    if (S.screen !== 'player' || !P.active || S.inPip) return;
+    if (P.item && P.item.type !== 'live') { var t = vTime(); if (t > 5) P.resumePos = t; }
+    P.resumeOnShow = true;
+    stopStream();
+  }
   window.__cactusPause = function () {
-    if (S.screen === 'player' && video && !S.inPip && P.active) vPause();
+    leavePlayer();
     onHidden();
   };
   // Al volver a la app con un canal abierto, reconectarlo (en vivo no tiene sentido seguir pausado).
   window.__cactusResume = function () {
     onVisible();
-    if (P.resumeOnShow && S.screen === 'player') { P.resumeOnShow = false; startStream(); }
+    if (P.resumeOnShow && S.screen === 'player') {
+      P.resumeOnShow = false;
+      var pos = P.resumePos || 0; P.resumePos = 0;
+      startStream();
+      if (pos && P.item && P.item.type !== 'live') P.seekOnStart = pos;   // película o serie: seguir donde iba
+    } else if (S.screen !== 'player') P.resumeOnShow = false;
   };
   // La app dejó de verse (incluido cerrar la ventana flotante): detener el video y la descarga.
   window.__cactusStop = function () {
     if (S.inPip) { S.inPip = false; htmlCls('in-pip', false); }
-    if (S.screen === 'player' && P.active) { P.resumeOnShow = true; stopStream(); }
+    leavePlayer();
     onHidden();
   };
   window.__cactusPip = function (on) {
@@ -2589,7 +2624,7 @@
     video = $('video');
     // Estos eventos son del reproductor web; se ignoran cuando reproduce el nativo de Android.
     function web() { return P.active && P.engine === 'web'; }
-    video.addEventListener('playing', function () { if (!web()) return; P.started = true; showEngine(); spinner(false); $('playerMsg').textContent = ''; $('mPlayIc').setAttribute('d', ICONS.pause); });
+    video.addEventListener('playing', function () { if (!web()) return; if (P.seekOnStart) { var sk = P.seekOnStart; P.seekOnStart = 0; vSeekTo(sk); } P.started = true; showEngine(); spinner(false); $('playerMsg').textContent = ''; $('mPlayIc').setAttribute('d', ICONS.pause); });
     video.addEventListener('pause', function () { if (web()) $('mPlayIc').setAttribute('d', ICONS.play); });
     video.addEventListener('waiting', function () { if (web()) spinner(true); });
     video.addEventListener('timeupdate', function () { if (osdVisible()) updateProgress(); });
@@ -2656,8 +2691,11 @@
     var MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
     var tick = function () {
       var d = new Date();
-      $('clock').textContent = $('mclock').textContent = clock();
+      var c = clockParts(d);
+      $('clock').innerHTML = c.hm + '<span class="ampm"> ' + c.ap + '</span>';
+      $('mclock').textContent = c.hm + ' ' + c.ap;
       $('cdate').textContent = DIAS[d.getDay()] + ' ' + d.getDate() + ' de ' + MESES[d.getMonth()];
+      paintBill(d);
     };
     setInterval(tick, 10000); tick();
 

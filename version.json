@@ -1,6 +1,6 @@
 {
-  "versionCode": 30,
-  "versionName": "2.1",
+  "versionCode": 32,
+  "versionName": "2.1.2",
   "tag": "main",
   "styles": [
     "css/app.css",
@@ -15,6 +15,13 @@
     "js/app.js"
   ],
   "history": [
+    {
+      "versionCode": 32,
+      "versionName": "2.1.2",
+      "changes": [
+        "Tu app CactusNet se actualizó a la versión 2.1.2."
+      ]
+    },
     {
       "versionCode": 30,
       "versionName": "2.1",
